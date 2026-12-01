@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -217,7 +217,7 @@
 
   <div class="group">
     <label>关于</label>
-    <div class="about-meta">风洞实验室 v0.3.25.1 # CI trigger  · GPU 版 · MIT 许可</div>
+    <div class="about-meta">风洞实验室 v0.3.25.2  · GPU 版 · MIT 许可</div>
     <div class="about-meta">作者：whalemiao</div>
     <a class="about-link" href="https://github.com/whalemiao/Wind-Tunnel-Laboratory" target="_blank" rel="noopener">
       <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -2102,6 +2102,7 @@
   let mattingWin = null;
   let mattingCanvas = null, mattingCtx = null;
   let mattingImg = null;
+  let mattingOrig = null;  // 原图像素缓存（预览与应用的唯一数据源）
   let mattingMask = null;  // Uint8Array (0/255)
   let mattingTool = "brush";  // brush | eraser
   let mattingBrushSize = 16;
@@ -2115,11 +2116,27 @@
     }
     if (!maskImg) { hud.textContent = "请先导入图片"; return; }
     mattingImg = new Image();
-    if (maskImg instanceof HTMLCanvasElement) {
-      mattingImg.src = maskImg.toDataURL();
-    } else {
-      mattingImg.src = maskImg.src;
+    try {
+      if (maskImg instanceof HTMLCanvasElement) {
+        mattingImg.src = maskImg.toDataURL("image/png");
+      } else if (maskImg && maskImg.src) {
+        mattingImg.src = maskImg.src;
+      } else {
+        maskImg = null;
+        hud.textContent = "图片已失效，请重新导入";
+        return;
+      }
+    } catch (err) {
+      // 例如 canvas 已被销毁（跨文档 canvas 关闭弹窗后即失效）
+      maskImg = null;
+      hud.textContent = "图片已失效，请重新导入";
+      console.error(err);
+      return;
     }
+    mattingImg.onerror = () => {
+      mattingImg = null;
+      hud.textContent = "图片读取失败，请重新导入";
+    };
     mattingImg.onload = () => {
       mattingMask = new Uint8Array(mattingImg.width * mattingImg.height);
       mattingMask.fill(255);
@@ -2135,7 +2152,7 @@
         hud.textContent = "请允许弹窗以使用手动抠图";
         return;
       }
-      mattingWin.document.title = "手动抠图 - 绿色=保留，红色=删除";
+      mattingWin.document.title = "手动抠图 - 原图=保留，红色=删除";
       mattingWin.document.body.style.margin = "0";
       mattingWin.document.body.style.background = "#1a1a2e";
       mattingWin.document.body.style.fontFamily = "system-ui, sans-serif";
@@ -2163,7 +2180,7 @@
       html += "  .hint { padding: 8px 12px; color: #888; font-size: 12px; background: #161630; border-top: 1px solid #333; }";
       html += "</style>";
       html += "<div class=\"toolbar\">";
-      html += "  <button id=\"toolBrush\" class=\"active\" title=\"画笔：保留区域（绿色）\">🖌️ 画笔</button>";
+      html += "  <button id=\"toolBrush\" class=\"active\" title=\"画笔：恢复为保留（原图）\">🖌️ 画笔</button>";
       html += "  <button id=\"toolEraser\" title=\"橡皮：删除区域（红色）\">🧽 橡皮</button>";
       html += "  <div class=\"sep\"></div>";
       html += "  <label>笔刷: <span id=\"brushVal\">" + brushVal + "</span>px</label>";
@@ -2187,6 +2204,16 @@
       mattingCanvas.width = mattingImg.width;
       mattingCanvas.height = mattingImg.height;
       mattingCtx = mattingCanvas.getContext("2d", { willReadFrequently: true });
+      // 原图像素缓存：之后所有预览/应用都从它取色，绝不从画布回读，
+      // 否则会把预览色（旧版是绿色蒙版）一起烘焙进结果。
+      {
+        const off = document.createElement("canvas");
+        off.width = mattingImg.width;
+        off.height = mattingImg.height;
+        const offCtx = off.getContext("2d", { willReadFrequently: true });
+        offCtx.drawImage(mattingImg, 0, 0);
+        mattingOrig = offCtx.getImageData(0, 0, mattingImg.width, mattingImg.height);
+      }
       const undoStack = [];
       const redoStack = [];
       function pushUndo() {
@@ -2194,29 +2221,30 @@
         if (undoStack.length > 20) undoStack.shift();
         redoStack.length = 0;
       }
+      // 预览规则（关键）：
+      //   保留区 = 原图原样，不做任何染色；
+      //   删除区 = 原图压暗 45% 并叠红色，肉眼一看就知道"这块被抠掉了"。
+      //   putImageData 会忽略 globalAlpha，所以混色必须在像素数据里手算。
       function applyMaskToCanvas() {
-        mattingCtx.clearRect(0, 0, mattingCanvas.width, mattingCanvas.height);
-        mattingCtx.drawImage(mattingImg, 0, 0);
-        const imgData = mattingCtx.getImageData(0, 0, mattingImg.width, mattingImg.height);
-        const srcData = imgData.data;
+        const W = mattingImg.width, H = mattingImg.height;
+        const out = mattingCtx.createImageData(W, H);
+        const src = mattingOrig.data, dst = out.data;
+        const DIM = 0.55, RED = 0.55;
         for (let i = 0; i < mattingMask.length; i++) {
-          srcData[i * 4 + 3] = mattingMask[i];
-        }
-        mattingCtx.putImageData(imgData, 0, 0);
-        mattingCtx.globalAlpha = 0.35;
-        const preview = mattingCtx.createImageData(mattingImg.width, mattingImg.height);
-        for (let i = 0; i < mattingMask.length; i++) {
-          const a = mattingMask[i];
-          if (a === 255) {
-            preview.data[i * 4] = 0; preview.data[i * 4 + 1] = 255; preview.data[i * 4 + 2] = 0; preview.data[i * 4 + 3] = 255;
-          } else if (a === 0) {
-            preview.data[i * 4] = 255; preview.data[i * 4 + 1] = 0; preview.data[i * 4 + 2] = 0; preview.data[i * 4 + 3] = 255;
+          const o = i * 4;
+          const r = src[o], g = src[o + 1], b = src[o + 2];
+          if (mattingMask[i] === 0) {
+            // 删除：压暗 + 红色
+            dst[o] = Math.min(255, r * DIM + 255 * RED);
+            dst[o + 1] = Math.min(255, g * DIM);
+            dst[o + 2] = Math.min(255, b * DIM);
           } else {
-            preview.data[i * 4] = 0; preview.data[i * 4 + 1] = 0; preview.data[i * 4 + 2] = 0; preview.data[i * 4 + 3] = 0;
+            // 保留：原样
+            dst[o] = r; dst[o + 1] = g; dst[o + 2] = b;
           }
+          dst[o + 3] = src[o + 3] > 0 ? 255 : 0;
         }
-        mattingCtx.putImageData(preview, 0, 0);
-        mattingCtx.globalAlpha = 1.0;
+        mattingCtx.putImageData(out, 0, 0);
       }
       function getCanvasPos(clientX, clientY) {
         const rect = mattingCanvas.getBoundingClientRect();
@@ -2282,7 +2310,7 @@
       winDoc.getElementById("btnFill").onclick = () => {
         pushUndo();
         const W = mattingImg.width, H = mattingImg.height;
-        const srcData = mattingCtx.getImageData(0, 0, W, H).data;
+        const srcData = mattingOrig.data;
         const tol = 30 * 30;
         const bg = [srcData[0], srcData[1], srcData[2]];
         const seen = new Uint8Array(W * H);
@@ -2311,13 +2339,15 @@
         outCanvas.width = mattingImg.width;
         outCanvas.height = mattingImg.height;
         const outCtx = outCanvas.getContext("2d");
-        const srcData = mattingCtx.getImageData(0, 0, mattingImg.width, mattingImg.height).data;
+        // 唯一数据源是原图缓存：预览色永远不会进入最终结果
+        const srcData = mattingOrig.data;
         const outData = outCtx.createImageData(mattingImg.width, mattingImg.height);
         for (let i = 0; i < mattingMask.length; i++) {
           outData.data[i * 4] = srcData[i * 4];
           outData.data[i * 4 + 1] = srcData[i * 4 + 1];
           outData.data[i * 4 + 2] = srcData[i * 4 + 2];
-          outData.data[i * 4 + 3] = mattingMask[i];
+          // 抠掉的像素 alpha=0，保留的沿用原图 alpha（不透明图就是 255）
+          outData.data[i * 4 + 3] = mattingMask[i] === 0 ? 0 : srcData[i * 4 + 3];
         }
         outCtx.putImageData(outData, 0, 0);
         maskImg = outCanvas;
