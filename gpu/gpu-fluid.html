@@ -217,7 +217,7 @@
 
   <div class="group">
     <label>关于</label>
-    <div class="about-meta">风洞实验室 v0.3.25.3  · GPU 版 · MIT 许可</div>
+    <div class="about-meta">风洞实验室 v0.3.25.4  · GPU 版 · MIT 许可</div>
     <div class="about-meta">作者：whalemiao</div>
     <a class="about-link" href="https://github.com/whalemiao/Wind-Tunnel-Laboratory" target="_blank" rel="noopener">
       <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -370,6 +370,26 @@
     fragColor = vec4(v, 0.0, 1.0);
   }`;
 
+  // 不可穿透边界：投影后把"撞向墙面"的速度分量清零。
+  // 薄墙最容易漏的就是这里——压力解在 1~3 格墙上本来就压不住，
+  // 但"不许流进墙"这一条是硬约束，加上之后墙后就不会再有烟冒出来。
+  const FS_SOLID_CLAMP = HEAD + `
+  uniform sampler2D uVel;
+  uniform sampler2D uSolid;
+  void main(){
+    if (texture(uSolid, vUv).r > 0.5) { fragColor = vec4(0.0,0.0,0.0,1.0); return; }
+    vec2 v = texture(uVel, vUv).xy;
+    float R = texture(uSolid, vUv + vec2(texel.x, 0.0)).r;
+    float L = texture(uSolid, vUv - vec2(texel.x, 0.0)).r;
+    float T = texture(uSolid, vUv + vec2(0.0, texel.y)).r;
+    float B = texture(uSolid, vUv - vec2(0.0, texel.y)).r;
+    if (R > 0.5) v.x = min(v.x, 0.0);   // 右边是墙：只能往左走
+    if (L > 0.5) v.x = max(v.x, 0.0);   // 左边是墙：只能往右走
+    if (T > 0.5) v.y = min(v.y, 0.0);
+    if (B > 0.5) v.y = max(v.y, 0.0);
+    fragColor = vec4(v, 0.0, 1.0);
+  }`;
+
   // 涡量约束
   const FS_VORTICITY = HEAD + `
   uniform sampler2D uVel;
@@ -436,8 +456,12 @@
   }`;
 
   // 整场铺一遍条纹（重置流场 / 挪动物体后用，免得旧位置留个"黑洞"）
+  // uReach：从入口做 4 邻域泛洪得到的可达区。封闭腔体 / 墙后的死角不可达，
+  // 不铺染料 → 不会出现"墙后面一直有烟"。
   const FS_SEED_DYE = HEAD + `
+  uniform sampler2D uReach;
   void main(){
+    if (texture(uReach, vUv).r < 0.5) { fragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
     float band = step(0.5, fract(vUv.y * 14.0));
     fragColor = vec4(vec3(band), 1.0);
   }`;
@@ -604,7 +628,10 @@
     // 出界 / 进固体 / 太老 → 在全场随机位置重新投种（不是只在入口，避免左边越积越密）
     float blocked = texture(uSolid, clamp(pos, 0.0, 1.0)).r;
     if (pos.x > 1.0 || pos.x < -0.02 || age > lifeMax || blocked > 0.5) {
-      pos = vec2(hash(vUv + uSeed), hash(vUv + uSeed + 41.3));
+      // 只在入口列重新投种。以前是"全场随机"，等于让粒子凭空出现在墙后/封闭腔里，
+      // 看起来就像穿模。真实风洞的示踪粒子只能从上游来。
+      pos = vec2(0.004 + 0.02 * hash(vUv + uSeed + 7.7),
+                 hash(vUv + uSeed + 41.3) * 0.98 + 0.01);
       age = 0.0;
     }
     fragColor = vec4(pos, age, s.w);
@@ -732,6 +759,17 @@
     maskColor = makeTarget(S * MK, SY * MK, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
     // 速度小图：流线积分只读它（160² = 100KB，比读 512² 的 4MB 便宜 40 倍）
     velSmall = makeTarget(VW, VW, gl.RG16F, gl.RG, gl.HALF_FLOAT);
+    // 可达区纹理（CPU 泛洪后整张上传，只读）
+    if (reachTex) gl.deleteTexture(reachTex);
+    reachTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, reachTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, S, SY, 0, gl.RED, gl.UNSIGNED_BYTE, null);
+    if (!reachBits || reachBits.length !== S * SY) reachBits = new Uint8Array(S * SY);
+    reachBits.fill(1);
     [vel[0], vel[1], pressure[0], pressure[1], dye[0], dye[1], solid, maskColor, velSmall].forEach(clearTarget);
 
     vA = vel[0]; vB = vel[1];
@@ -757,6 +795,7 @@
     pressure: program(FS_PRESSURE),
     gradient: program(FS_GRADIENT),
     vorticity: program(FS_VORTICITY),
+    solidClamp: program(FS_SOLID_CLAMP),
     inletVel: program(FS_INLET_VEL),
     fillVel: program(FS_FILL_VEL),
     seedDye: program(FS_SEED_DYE),
@@ -800,9 +839,37 @@
     pa = particles[0]; pb = particles[1];
   }
 
+  /** 从入口列做 4 邻域泛洪，得到"烟能到达"的区域（封闭腔体/墙后死角为 0） */
+  function computeReach() {
+    if (!reachBits || reachBits.length !== S * SY) reachBits = new Uint8Array(S * SY);
+    reachBits.fill(0);
+    const stack = new Int32Array(S * SY);
+    let sp = 0;
+    for (let x = 0; x < Math.min(2, S); x++) {
+      for (let y = 0; y < SY; y++) {
+        const i = y * S + x;
+        if (!solidBits || !solidBits[i]) { reachBits[i] = 1; stack[sp++] = i; }
+      }
+    }
+    while (sp > 0) {
+      const i = stack[--sp];
+      const x = i % S, y = (i / S) | 0;
+      if (x > 0) { const n = i - 1; if (!reachBits[n] && !(solidBits && solidBits[n])) { reachBits[n] = 1; stack[sp++] = n; } }
+      if (x < S - 1) { const n = i + 1; if (!reachBits[n] && !(solidBits && solidBits[n])) { reachBits[n] = 1; stack[sp++] = n; } }
+      if (y > 0) { const n = i - S; if (!reachBits[n] && !(solidBits && solidBits[n])) { reachBits[n] = 1; stack[sp++] = n; } }
+      if (y < SY - 1) { const n = i + S; if (!reachBits[n] && !(solidBits && solidBits[n])) { reachBits[n] = 1; stack[sp++] = n; } }
+    }
+    gl.bindTexture(gl.TEXTURE_2D, reachTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, S, SY, 0, gl.RED, gl.UNSIGNED_BYTE, reachBits);
+  }
+
   /** 整场重铺条纹染料（重置流场 / 挪动物体后用） */
   function seedDye() {
-    for (const t of dye) blit(t, P.seedDye);
+    if (!reachTex) return;
+    computeReach();
+    for (const t of dye) {
+      blit(t, P.seedDye, (u) => { bindTex(0, reachTex, u.uReach); });
+    }
     dA = dye[0]; dB = dye[1];
   }
 
@@ -1312,6 +1379,13 @@
     });
     [vA, vB] = [vB, vA];
 
+    // 6b) 不可穿透边界（薄墙防漏）
+    blit(vB, P.solidClamp, (u) => {
+      bindTex(0, vA.tex, u.uVel);
+      bindTex(1, solid.tex, u.uSolid);
+    });
+    [vA, vB] = [vB, vA];
+
     // 7-8) 染料：烟层关着就整段跳过（看不见的东西不用算）
     if (SMOKE_ON) {
       // 7) 染料对流（显式绑定当前速度 vA）
@@ -1491,6 +1565,8 @@
   let velRaw = null, usF = null, vsF = null, velT = -1, tmpA = null, tmpB = null;
   let overlayDirty = true;         // 只有尺寸/位置变了才重新量 getBoundingClientRect（每帧量会触发布局）
   let solidBits = null;            // uploadMask 里留下的固体掩码副本
+  let reachTex = null;             // 从入口泛洪得到的"可达区"（R8）
+  let reachBits = null;            // 可达区 CPU 副本（Uint8Array，1=可达）
   let streamCv = null, streamT = -1;   // 流线缓存层（8Hz 重建，每帧只贴图）
 
   function clearOverlay() {
@@ -1891,6 +1967,24 @@
     }
     return lines.join('\n');
   }
+  // R8 掩码用 UNSIGNED_BYTE 读回（用 FLOAT 会触发 GL 错误 → 空图）
+  function gridTextU8(target) {
+    const w = target.w, h = target.h;
+    const buf = new Uint8Array(w * h * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    const ROWS = 12, COLS = 40, lines = [];
+    for (let r = ROWS - 1; r >= 0; r--) {
+      let line = '';
+      for (let c = 0; c < COLS; c++) {
+        const x = Math.floor((c + 0.5) * w / COLS);
+        const y = Math.floor((r + 0.5) * h / ROWS);
+        line += buf[(y * w + x) * 4] > 127 ? '@' : '.';
+      }
+      lines.push(line);
+    }
+    return lines.join('\n');
+  }
   function probe() {
     const t = probeText();
     hud.dataset.probe = t;
@@ -1898,7 +1992,8 @@
     const which = QS.get('grid');
     if (which) {
       const parts = [];
-      if (which === 'p') parts.push('--- pressure ---\n' + gridText(pA, 0, 0.1));
+      if (which === 'solid') parts.push('--- solid ---\n' + gridTextU8(solid));
+      else if (which === 'p') parts.push('--- pressure ---\n' + gridText(pA, 0, 0.1));
       else if (which === 'u') parts.push('--- u ---\n' + gridText(vA, 0, 0.5));
       else parts.push('--- dye ---\n' + gridText(dA, 0, 1.0));
       const box = document.getElementById('dbg');
@@ -1918,6 +2013,7 @@
       if (maskImg) uploadMask();
       initParticles();
       seedDye();                  // 和 CPU 版一样：开局整场就是条纹
+      if (ringPending) { ringPending = false; ringDemo(); }   // 诊断环要在 warm 之前就位
       if (WARM > 0) for (let i = 0; i < WARM; i++) step(FIXED_DT);
       if (PART_MODE === 'stream') updateVelField();   // 先填一遍速度场，第一帧就有流线
       render();
@@ -1940,6 +2036,23 @@
     seedDye();
   }
 
+  // ?ring=1：画一个封闭圆环（诊断用——封闭环内部本不该出现烟）
+  let ringPending = QS.get('ring') === '1';
+  function ringDemo() {
+    const cx = S * 0.45, cy = SY * 0.5;
+    const r = Math.min(S, SY) * 0.16;
+    const th = Math.max(2, Math.round(Math.min(S, SY) / 128));
+    if (!paint) paint = new Uint8Array(S * SY);
+    for (let y = 0; y < SY; y++) {
+      for (let x = 0; x < S; x++) {
+        const d = Math.hypot(x - cx, y - cy);
+        if (Math.abs(d - r) <= th) paint[y * S + x] = 1;
+      }
+    }
+    uploadMask();
+    seedDye();
+  }
+
   function frame(now) {
     // 微小时间抖动：打破 GPU 队列与 readPixels 的固定相位（物体静止时的周期性卡顿）
     // 静止时每帧 ±2 ms 随机偏移，拖拽时 gestureActive=true 不抖动（保持手感）
@@ -1949,6 +2062,7 @@
     last = now;
 
     if (paintDemoPending) { paintDemoPending = false; paintDemo(); }
+    if (ringPending) { ringPending = false; ringDemo(); }
     // 所有同步 readPixels 集中在帧开头：上一帧 GPU 队列此时已跑完，几乎不 stall
     if (PART_MODE === 'stream' && !gestureActive) updateVelField();
     updateForces();
