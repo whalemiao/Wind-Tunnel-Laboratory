@@ -158,16 +158,10 @@
     <input type="range" id="visc" min="0" max="100" step="1" value="0">
     <label>涡量强度 <span class="val" id="vCurl">28</span></label>
     <input type="range" id="curl" min="0" max="60" step="1" value="28">
-    <label>烟线粗细 <span class="val" id="vSmokeW">8.0</span></label>
-    <input type="range" id="smokew" min="2" max="12" step="0.5" value="8">
     <label>烟迹长度 <span class="val" id="vLife">1.00</span></label>
     <input type="range" id="life" min="0.3" max="3" step="0.05" value="1">
     <label>压力迭代 <span class="val" id="vIters">24</span></label>
     <input type="range" id="iters" min="4" max="60" step="2" value="24">
-    <div style="margin-top:8px;padding:7px 9px;border-radius:8px;background:#101a24;border:1px solid #1f2c3a;color:#7f8fa6;font-size:11px;line-height:1.5">
-      想要<b style="color:#5eead4">细而不散</b>的烟线：把下面「粒子」选成 <b style="color:#5eead4">脉线</b>，烟迹关掉。
-      染料烟线越细，下游越早被数值扩散吃掉（这是对流格式的极限，不是 bug）。
-    </div>
   </div>
 
   <div class="group">
@@ -223,7 +217,7 @@
 
   <div class="group">
     <label>关于</label>
-    <div class="about-meta">风洞实验室 v0.3.25.14  · GPU 版 · MIT 许可</div>
+    <div class="about-meta">风洞实验室 v0.3.25.9  · GPU 版 · MIT 许可</div>
     <div class="about-meta">作者：whalemiao</div>
     <a class="about-link" href="https://github.com/whalemiao/Wind-Tunnel-Laboratory" target="_blank" rel="noopener">
       <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -475,29 +469,7 @@
       fragColor = vec4(0.0,0.0,0.0,1.0); return;
     }
     vec2 uv = clamp(vUv - dt * vel, 0.0, 1.0);
-    // 双三次（Catmull-Rom）采样：双线性每帧都会把细烟线糊开，三次插值能保住 3~4 格的线
-    vec2 ts = vec2(textureSize(uDye, 0));
-    vec2 pp = uv * ts - 0.5;
-    vec2 ip = floor(pp);
-    vec2 f = pp - ip;
-    float acc = 0.0;
-    for (int j = 0; j < 4; j++) {
-      float wy;
-      if (j == 0) wy = 0.5 * (-f.y*f.y*f.y + 2.0*f.y*f.y - f.y);
-      else if (j == 1) wy = 0.5 * (3.0*f.y*f.y*f.y - 5.0*f.y*f.y + 2.0);
-      else if (j == 2) wy = 0.5 * (-3.0*f.y*f.y*f.y + 4.0*f.y*f.y + f.y);
-      else wy = 0.5 * (f.y*f.y*f.y - f.y*f.y);
-      for (int k = 0; k < 4; k++) {
-        float wx;
-        if (k == 0) wx = 0.5 * (-f.x*f.x*f.x + 2.0*f.x*f.x - f.x);
-        else if (k == 1) wx = 0.5 * (3.0*f.x*f.x*f.x - 5.0*f.x*f.x + 2.0);
-        else if (k == 2) wx = 0.5 * (-3.0*f.x*f.x*f.x + 4.0*f.x*f.x + f.x);
-        else wx = 0.5 * (f.x*f.x*f.x - f.x*f.x);
-        vec2 c2 = (ip + vec2(float(k) - 1.0, float(j) - 1.0) + 0.5) / ts;
-        acc += wx * wy * texture(uDye, clamp(c2, 0.0, 1.0)).x;
-      }
-    }
-    float d = clamp(acc, 0.0, 1.0) * dissipation;
+    float d = texture(uDye, uv).x * dissipation;
     // 出口吸收：流出画面就该消失，而不是被出口涡卷回来
     d *= 1.0 - smoothstep(0.94, 0.995, vUv.x);
     fragColor = vec4(vec3(d), 1.0);
@@ -508,19 +480,10 @@
   // 不铺染料 → 不会出现"墙后面一直有烟"。
   const FS_SEED_DYE = HEAD + `
   uniform sampler2D uReach;
-  uniform int uSmokePat;    // 0=烟线（默认）1=整体条纹
-  uniform float uSmokeW;    // 烟线半宽（格）
   void main(){
     if (texture(uReach, vUv).r < 0.5) { fragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
-    float v;
-    if (uSmokePat == 0) {
-      float d = abs(fract(vUv.y * 7.0 + 0.5) - 0.5) / 7.0;   // 到烟线的距离（vUv）
-      float hw = uSmokeW * texel.y;                          // 半宽（格 → vUv）
-      v = 1.0 - smoothstep(hw * 0.5, hw, d);
-    } else {
-      v = step(0.5, fract(vUv.y * 14.0));
-    }
-    fragColor = vec4(vec3(v), 1.0);
+    float band = step(0.5, fract(vUv.y * 14.0));
+    fragColor = vec4(vec3(band), 1.0);
   }`;
 
   // 缩小拷贝：把速度场降到 160² 再读回（读 100KB 而不是 4MB，流线只需要大趋势）
@@ -533,20 +496,11 @@
   uniform sampler2D uDye;
   uniform float time;
   uniform float uWide;
-  uniform int uSmokePat;
-  uniform float uSmokeW;
   void main(){
     vec3 c = texture(uDye, vUv).xyz;
     if (vUv.x < 0.02) {
-      float v;
-      if (uSmokePat == 0) {
-        float d = abs(fract(vUv.y * 7.0 + 0.5) - 0.5) / 7.0;
-        float hw = uSmokeW * texel.y;
-        v = 1.0 - smoothstep(hw * 0.5, hw, d);
-      } else {
-        v = step(0.5, fract(vUv.y * 14.0));
-      }
-      c = vec3(v);
+      float band = step(0.5, fract(vUv.y * 14.0));
+      c = vec3(band);
     }
     // 诊断：?wide=1 时把左侧 20% 整片灌满，肉眼判断对流是否生效
     if (uWide > 0.5 && vUv.x < 0.2) c = vec3(1.0);
@@ -615,9 +569,7 @@
     if (smokeOn == 1) {
       float d = clamp(texture(uDye, fuv).x, 0.0, 1.0);
       vec3 smoke = uSmokeColor * (0.18 + 0.92 * d);
-      // 烟线是亚格子尺度，数值扩散后峰值只有 0.1 左右；用 gamma 提亮，
-      // 让细烟线在低浓度下也看得见（不影响物理，只是显示曲线）。
-      c = mix(c, smoke, pow(clamp(d, 0.0, 1.0), 0.40) * 0.95);
+      c = mix(c, smoke, clamp(d * 0.97 + 0.03, 0.0, 1.0) * 0.95);
     }
 
     fragColor = vec4(c * uBright, 1.0);
@@ -936,11 +888,7 @@
     if (!reachTex) return;
     computeReach();
     for (const t of dye) {
-      blit(t, P.seedDye, (u) => {
-        bindTex(0, reachTex, u.uReach);
-        gl.uniform1i(u.uSmokePat, SMOKE_PAT);
-        gl.uniform1f(u.uSmokeW, SMOKE_W);
-      });
+      blit(t, P.seedDye, (u) => { bindTex(0, reachTex, u.uReach); });
     }
     dA = dye[0]; dB = dye[1];
   }
@@ -1355,10 +1303,6 @@
   // 三层显示：和 CPU 版一样各自独立开关
   let FIELD_MODE = 0;          // 0 关 / 1 压强 / 2 速度 / 3 涡量
   let SMOKE_ON = 1;
-  // 烟雾形态：默认烟线（像真实风洞的烟耙）；?smokepat=bands 回到整体条纹
-  const SMOKE_PAT = QS.get('smokepat') === 'bands' ? 1 : 0;
-  // 烟线半宽（格）：默认 3.5 格 —— 太细会被数值扩散吃掉，看不清
-  let SMOKE_W = Math.max(1.0, Math.min(12, parseFloat(QS.get('smokew') || '8')));
   let PART_MODE = 'stream';    // none / stream / streak / random（默认流线，和 CPU 版一致）
   let BRIGHT = 0.7;
   let SMOKE_HUE = 190;
@@ -1507,8 +1451,6 @@
         bindTex(0, dA.tex, u.uDye);
         gl.uniform1f(u.time, time);
         gl.uniform1f(u.uWide, QS.get('wide') === '1' ? 1.0 : 0.0);
-        gl.uniform1i(u.uSmokePat, SMOKE_PAT);
-        gl.uniform1f(u.uSmokeW, SMOKE_W);
       });
       [dA, dB] = [dB, dA];
     }
@@ -2135,7 +2077,6 @@
       render();
       updateForces();
       if (!QS.get('probe')) hud.textContent = `GPU ${S}×${SY} · 压力 ${PRESSURE_ITERS} 次 · 拖动/画笔/滚轮`;
-      if (QS.get('dbg')) hud.textContent = 'cv ' + cv.width + 'x' + cv.height + ' css ' + cv.clientWidth + 'x' + cv.clientHeight + ' win ' + innerWidth + 'x' + innerHeight + ' dpr ' + devicePixelRatio + ' P=' + PORTRAIT + ' S=' + S + ' SY=' + SY;
       if (QS.get('probe')) probe();
       if (QS.get('selftest')) runSelfTest();     // 等 warm/mask 都就绪再自检
       if (!STILL) schedule();
@@ -2207,8 +2148,6 @@
     // 静止时每帧 ±2 ms 随机偏移，拖拽时 gestureActive=true 不抖动（保持手感）
     if (!gestureActive) now += (Math.random() - 0.5) * 0.004;
 
-    // 每帧兜底检查画布尺寸（便宜）：WebView 里转屏/收起键盘时 layout 会滞后
-    if (fitCanvas()) { overlayDirty = true; streamOverlayDirty = true; }
     const dt = Math.min(0.033, (now - last) / 1000);
     last = now;
 
@@ -2394,7 +2333,6 @@
   let mattingPan = { x: 0, y: 0 };
 
   function openManualMattingWindow() {
-    if (document.getElementById("mwRoot")) return;      // 页内层已打开
     if (mattingWin && !mattingWin.closed) {
       mattingWin.focus();
       return;
@@ -2432,32 +2370,15 @@
       mattingPan = { x: 0, y: 0 };
       const w = Math.min(900, Math.round(mattingImg.width * mattingScale) + 40);
       const h = Math.round((mattingImg.height / mattingImg.width) * w) + 120;
-      // 优先开弹窗；APK 的 WebView 默认禁止 window.open（返回 null），
-      // 这时回退成「页内全屏层」——同一套 UI，只是宿主换成主文档。
-      try {
-        mattingWin = window.open("", "ManualMatting", "width=" + w + ",height=" + h + ",resizable=yes,scrollbars=no,status=no");
-      } catch (_) { mattingWin = null; }
-      const usePopup = !!mattingWin;
-      let mwRoot = null;
-      let mwDoc = document;
-      if (usePopup) {
-        mwDoc = mattingWin.document;
-        mwDoc.title = "手动抠图 - 原图=保留，红色=删除";
-        mwDoc.body.style.margin = "0";
-        mwDoc.body.style.background = "#1a1a2e";
-        mwDoc.body.style.fontFamily = "system-ui, sans-serif";
-        mwDoc.body.style.height = "100%";
-        mwDoc.body.style.display = "flex";
-        mwDoc.body.style.flexDirection = "column";
-        mwDoc.body.style.overflow = "hidden";
-      } else {
-        mwRoot = document.createElement("div");
-        mwRoot.id = "mwRoot";
-        mwRoot.style.cssText =
-          "position:fixed;inset:0;z-index:2000;background:#1a1a2e;" +
-          "display:flex;flex-direction:column;font-family:system-ui,sans-serif";
-        document.body.appendChild(mwRoot);
+      mattingWin = window.open("", "ManualMatting", "width=" + w + ",height=" + h + ",resizable=yes,scrollbars=no,status=no");
+      if (!mattingWin) {
+        hud.textContent = "请允许弹窗以使用手动抠图";
+        return;
       }
+      mattingWin.document.title = "手动抠图 - 原图=保留，红色=删除";
+      mattingWin.document.body.style.margin = "0";
+      mattingWin.document.body.style.background = "#1a1a2e";
+      mattingWin.document.body.style.fontFamily = "system-ui, sans-serif";
       const brushVal = mattingBrushSize;
       var html = "";
       html += "<style>";
@@ -2478,6 +2399,8 @@
       html += "  .toolbar input[type=range] { accent-color: #2dd4bf; width: 120px; }";
       html += "  .toolbar .sep { width: 1px; background: #444; margin: 0 8px; height: 24px; }";
       html += "  .toolbar label { color: #a0a0c0; font-size: 12px; }";
+      html += "  html, body { height: 100%; }";
+      html += "  body { display: flex; flex-direction: column; overflow: hidden; }";
       html += "  .stage { position: relative; flex: 1 1 auto; overflow: hidden; background: #10101c; }";
       html += "  #mattingCanvas { position: absolute; left: 0; top: 0; cursor: crosshair; touch-action: none; }";
       html += "  .hint { padding: 8px 12px; color: #888; font-size: 12px; background: #161630; border-top: 1px solid #333; }";
@@ -2502,12 +2425,10 @@
       html += "<div class=\"hint\">";
       html += "  左键/拖动：绘制 · 滚轮：缩放 · 右键/空格+拖动：平移 · 按住 Shift 临时切换工具";
       html += "</div>";
-      const host = usePopup ? mwDoc.body : mwRoot;
-      host.innerHTML = html;
-      const winDoc = mwDoc;
-      const q = (id) => (usePopup ? winDoc.getElementById(id) : mwRoot.querySelector("#" + id));
-      mattingCanvas = q("mattingCanvas");
-      const stageEl = q("matStage");
+      mattingWin.document.body.innerHTML = html;
+      const winDoc = mattingWin.document;
+      mattingCanvas = winDoc.getElementById("mattingCanvas");
+      const stageEl = winDoc.getElementById("matStage");
       mattingCanvas.width = mattingImg.width;
       mattingCanvas.height = mattingImg.height;
       mattingCtx = mattingCanvas.getContext("2d", { willReadFrequently: true });
@@ -2533,7 +2454,7 @@
       layout();
       // 弹窗刚打开时布局还没稳定（clientWidth 可能是 0），稍后再对齐一次
       setTimeout(() => { baseScale = fitScaleNow(); layout(); }, 30);
-      window.addEventListener("resize", () => { baseScale = fitScaleNow(); layout(); });
+      winDoc.defaultView.addEventListener("resize", () => { baseScale = fitScaleNow(); layout(); });
       // 原图像素缓存：之后所有预览/应用都从它取色，绝不从画布回读，
       // 否则会把预览色（旧版是绿色蒙版）一起烘焙进结果。
       {
@@ -2602,42 +2523,42 @@
         }
       }
       applyMaskToCanvas();
-      q("toolBrush").onclick = () => {
+      winDoc.getElementById("toolBrush").onclick = () => {
         mattingTool = "brush";
-        q("toolBrush").classList.add("active");
-        q("toolEraser").classList.remove("active");
+        winDoc.getElementById("toolBrush").classList.add("active");
+        winDoc.getElementById("toolEraser").classList.remove("active");
       };
-      q("toolEraser").onclick = () => {
+      winDoc.getElementById("toolEraser").onclick = () => {
         mattingTool = "eraser";
-        q("toolEraser").classList.add("active");
-        q("toolBrush").classList.remove("active");
+        winDoc.getElementById("toolEraser").classList.add("active");
+        winDoc.getElementById("toolBrush").classList.remove("active");
       };
-      q("brushSize").oninput = (e) => {
+      winDoc.getElementById("brushSize").oninput = (e) => {
         mattingBrushSize = +e.target.value;
-        q("brushVal").textContent = mattingBrushSize;
+        winDoc.getElementById("brushVal").textContent = mattingBrushSize;
       };
-      q("btnUndo").onclick = () => {
+      winDoc.getElementById("btnUndo").onclick = () => {
         if (undoStack.length) {
           redoStack.push(new Uint8Array(mattingMask));
           mattingMask = undoStack.pop();
           applyMaskToCanvas();
         }
       };
-      q("btnRedo").onclick = () => {
+      winDoc.getElementById("btnRedo").onclick = () => {
         if (redoStack.length) {
           undoStack.push(new Uint8Array(mattingMask));
           mattingMask = redoStack.pop();
           applyMaskToCanvas();
         }
       };
-      q("btnInvert").onclick = () => {
+      winDoc.getElementById("btnInvert").onclick = () => {
         pushUndo();
         for (let i = 0; i < mattingMask.length; i++) {
           mattingMask[i] = mattingMask[i] === 255 ? 0 : 255;
         }
         applyMaskToCanvas();
       };
-      q("btnFill").onclick = () => {
+      winDoc.getElementById("btnFill").onclick = () => {
         pushUndo();
         const W = mattingImg.width, H = mattingImg.height;
         const srcData = mattingOrig.data;
@@ -2664,7 +2585,7 @@
         }
         applyMaskToCanvas();
       };
-      q("btnApply").onclick = () => {
+      winDoc.getElementById("btnApply").onclick = () => {
         const outCanvas = document.createElement("canvas");
         outCanvas.width = mattingImg.width;
         outCanvas.height = mattingImg.height;
@@ -2684,10 +2605,10 @@
         uploadMask();
         seedDye();
         hud.textContent = "手动抠图已应用";
-        closeMatting();
+        mattingWin.close();
       };
-      q("btnCancel").onclick = () => {
-        closeMatting();
+      winDoc.getElementById("btnCancel").onclick = () => {
+        mattingWin.close();
       };
       let isDrawing = false;
       let lastShift = false;
@@ -2756,21 +2677,15 @@
       mattingCanvas.addEventListener("pointerup", handlePointerUpPan);
       mattingCanvas.addEventListener("wheel", handleWheel, { passive: false });
       mattingCanvas.addEventListener("contextmenu", (e) => e.preventDefault());
-      (usePopup ? winDoc : document).addEventListener("keydown", (e) => { if (e.code === "Space") mattingCanvas.style.cursor = "grab"; });
-      (usePopup ? winDoc : document).addEventListener("keyup", (e) => { if (e.code === "Space") mattingCanvas.style.cursor = "crosshair"; });
-      function cleanupMatting() {
+      winDoc.addEventListener("keydown", (e) => { if (e.code === "Space") mattingCanvas.style.cursor = "grab"; });
+      winDoc.addEventListener("keyup", (e) => { if (e.code === "Space") mattingCanvas.style.cursor = "crosshair"; });
+      mattingWin.onbeforeunload = () => {
         mattingWin = null;
         mattingCanvas = null;
         mattingCtx = null;
         mattingImg = null;
         mattingMask = null;
-      }
-      function closeMatting() {
-        if (usePopup && mattingWin) { try { mattingWin.close(); } catch (_) {} }
-        else if (mwRoot && mwRoot.parentNode) mwRoot.parentNode.removeChild(mwRoot);
-        cleanupMatting();
-      }
-      if (usePopup) mattingWin.onbeforeunload = cleanupMatting;
+      };
     };
   }
 
@@ -2831,16 +2746,9 @@
     $('vVisc').textContent = k.toFixed(2);
   };
   // 烟迹长度：0.3..3 → 染料耗散 0.9975..0.99995
-  $('smokew').oninput = (e) => {
-    SMOKE_W = +e.target.value;
-    $('vSmokeW').textContent = SMOKE_W.toFixed(1);
-    seedDye();
-  };
-  $('smokew').value = SMOKE_W; $('vSmokeW').textContent = SMOKE_W.toFixed(1);
   $('life').oninput = (e) => {
     const k = +e.target.value;
-    // 数值耗散要弱：0.9983/步 在 60fps 下走 3 秒就只剩 0.7，细烟线直接消失
-    DYE_DISS = Math.min(0.99995, 0.9990 + 0.0009 * (k - 0.3));
+    DYE_DISS = Math.min(0.99995, 0.9975 + 0.0012 * (k - 0.3));
     $('vLife').textContent = k.toFixed(2);
   };
   $('curl').oninput = (e) => { CURL_AMT = +e.target.value; $('vCurl').textContent = CURL_AMT; };
@@ -3074,25 +2982,10 @@
     uploadMask();
   }, { passive: false });
 
-  // 画布尺寸兜底：某些 WebView（尤其中途转屏）里 clientHeight 会只有视口的一截，
-  // 结果只有上半屏有 WebGL 内容、下半屏只剩 overlay 的流线 —— 也就是"烟线只有一半"。
-  function fitCanvas() {
-    const dpr = Math.min(1.5, window.devicePixelRatio || 1);   // 满屏填充是瓶颈，1.5 比 2.0 省 44%
-    const vw = window.innerWidth, vh = window.innerHeight;
-    const cw = cv.clientWidth, ch = cv.clientHeight;
-    // 宽度照旧；高度不足视口 60% 时判定为 WebView 布局没跟上，直接用视口高度
-    const w = cw > 40 ? cw : vw;
-    const h = (ch > 40 && ch >= vh * 0.6) ? ch : vh;
-    const W = Math.max(1, Math.floor(w * dpr));
-    const H = Math.max(1, Math.floor(h * dpr));
-    if (cv.width === W && cv.height === H) return false;
-    cv.width = W;
-    cv.height = H;
-    return true;
-  }
-
   function resize() {
-    fitCanvas();
+    const dpr = Math.min(1.5, window.devicePixelRatio || 1);   // 满屏填充是瓶颈，1.5 比 2.0 省 44%
+    cv.width = Math.floor(cv.clientWidth * dpr);
+    cv.height = Math.floor(cv.clientHeight * dpr);
     let flipped = false;
     if (!ORIENT_Q) {
       const p = window.innerWidth < window.innerHeight;
@@ -3113,9 +3006,6 @@
     }
   }
   window.addEventListener('resize', resize);
-  window.addEventListener('orientationchange', () => setTimeout(resize, 120));
-  if (window.visualViewport) window.visualViewport.addEventListener('resize', () => setTimeout(resize, 60));
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(resize, 60); });
 
   // 初始状态与 UI 对齐
   syncObjUI();
