@@ -217,7 +217,7 @@
 
   <div class="group">
     <label>关于</label>
-    <div class="about-meta">风洞实验室 v0.3.25.6  · GPU 版 · MIT 许可</div>
+    <div class="about-meta">风洞实验室 v0.3.25.7  · GPU 版 · MIT 许可</div>
     <div class="about-meta">作者：whalemiao</div>
     <a class="about-link" href="https://github.com/whalemiao/Wind-Tunnel-Laboratory" target="_blank" rel="noopener">
       <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -333,10 +333,14 @@
     if (texture(uSolid, vUv).r > 0.5) { fragColor = vec4(0.0,0.0,0.0,1.0); return; }
     // 出口给 Dirichlet p=0：有了这个"压力出口"，速度那边才敢用零梯度外推
     if (uOutlet == 2 && vUv.x > 0.97) { fragColor = vec4(0.0,0.0,0.0,1.0); return; }
-    float L = texture(uPressure, vUv - vec2(texel.x,0.0)).x;
-    float R = texture(uPressure, vUv + vec2(texel.x,0.0)).x;
-    float B = texture(uPressure, vUv - vec2(0.0,texel.y)).x;
-    float T = texture(uPressure, vUv + vec2(0.0,texel.y)).x;
+    // 固壁用 Neumann（∂p/∂n=0）：邻居是固体时取中心压力。
+    // 之前用 Dirichlet p=0，等于墙上有个"吸压孔"，压力穿墙泄掉，流体就不绕墙了。
+    float pC = texture(uPressure, vUv).x;
+    vec2 ex = vec2(texel.x, 0.0), ey = vec2(0.0, texel.y);
+    float L = texture(uSolid, vUv - ex).r > 0.5 ? pC : texture(uPressure, vUv - ex).x;
+    float R = texture(uSolid, vUv + ex).r > 0.5 ? pC : texture(uPressure, vUv + ex).x;
+    float B = texture(uSolid, vUv - ey).r > 0.5 ? pC : texture(uPressure, vUv - ey).x;
+    float T = texture(uSolid, vUv + ey).r > 0.5 ? pC : texture(uPressure, vUv + ey).x;
     float d = texture(uDiv, vUv).x;
     fragColor = vec4((L + R + B + T - d) * 0.25, 0.0, 0.0, 1.0);
   }`;
@@ -350,10 +354,12 @@
   uniform int uOutlet;
   void main(){
     if (texture(uSolid, vUv).r > 0.5) { fragColor = vec4(0.0,0.0,0.0,1.0); return; }
-    float L = texture(uPressure, vUv - vec2(texel.x,0.0)).x;
-    float R = texture(uPressure, vUv + vec2(texel.x,0.0)).x;
-    float B = texture(uPressure, vUv - vec2(0.0,texel.y)).x;
-    float T = texture(uPressure, vUv + vec2(0.0,texel.y)).x;
+    float pC = texture(uPressure, vUv).x;
+    vec2 ex = vec2(texel.x, 0.0), ey = vec2(0.0, texel.y);
+    float L = texture(uSolid, vUv - ex).r > 0.5 ? pC : texture(uPressure, vUv - ex).x;
+    float R = texture(uSolid, vUv + ex).r > 0.5 ? pC : texture(uPressure, vUv + ex).x;
+    float B = texture(uSolid, vUv - ey).r > 0.5 ? pC : texture(uPressure, vUv - ey).x;
+    float T = texture(uSolid, vUv + ey).r > 0.5 ? pC : texture(uPressure, vUv + ey).x;
     vec2 v = texture(uVel, vUv).xy - 0.5 * vec2(R - L, T - B);
     // 入口：Dirichlet 吹入
     if (vUv.x < 0.03) v = vec2(uInflow, 0.0);
@@ -2027,6 +2033,8 @@
       initParticles();
       seedDye();                  // 和 CPU 版一样：开局整场就是条纹
       if (ringPending) { ringPending = false; ringDemo(); }   // 诊断环要在 warm 之前就位
+      if (chanPending) { chanPending = false; channelDemo(); }
+      if (blockPending) { blockPending = false; blockDemo(); }
       if (WARM > 0) for (let i = 0; i < WARM; i++) step(FIXED_DT);
       if (PART_MODE === 'stream') updateVelField();   // 先填一遍速度场，第一帧就有流线
       render();
@@ -2066,6 +2074,38 @@
     seedDye();
   }
 
+  // ?blockwall=1：一道贯通上下的实心墙（诊断"墙到底能不能挡住流"）
+  let blockPending = QS.get('blockwall') === '1';
+  function blockDemo() {
+    if (!paint) paint = new Uint8Array(S * SY);
+    const x0 = Math.round(S * 0.5), th = 3;
+    for (let y = 0; y < SY; y++) {
+      for (let x = x0 - th; x <= x0 + th; x++) {
+        if (x >= 0 && x < S) paint[y * S + x] = 1;
+      }
+    }
+    uploadMask();
+    seedDye();
+  }
+
+  // ?channel=1：画一条波浪形河道（左右贯通），诊断"烟是否沿河道走"
+  let chanPending = QS.get('channel') === '1';
+  function channelDemo() {
+    if (!paint) paint = new Uint8Array(S * SY);
+    const amp = SY * 0.14;
+    const halfGap = Math.max(5, Math.round(SY * 0.13));
+    const th = 3;
+    const mid = SY * 0.5;
+    for (let x = 0; x < S; x++) {
+      const y0 = mid + amp * Math.sin(x / S * Math.PI * 3);
+      for (let y = 0; y < SY; y++) {
+        if (Math.abs(Math.abs(y - y0) - halfGap) <= th) paint[y * S + x] = 1;
+      }
+    }
+    uploadMask();
+    seedDye();
+  }
+
   function frame(now) {
     // 微小时间抖动：打破 GPU 队列与 readPixels 的固定相位（物体静止时的周期性卡顿）
     // 静止时每帧 ±2 ms 随机偏移，拖拽时 gestureActive=true 不抖动（保持手感）
@@ -2076,6 +2116,7 @@
 
     if (paintDemoPending) { paintDemoPending = false; paintDemo(); }
     if (ringPending) { ringPending = false; ringDemo(); }
+    if (chanPending) { chanPending = false; channelDemo(); }
     // 所有同步 readPixels 集中在帧开头：上一帧 GPU 队列此时已跑完，几乎不 stall
     if (PART_MODE === 'stream' && !gestureActive) updateVelField();
     updateForces();
