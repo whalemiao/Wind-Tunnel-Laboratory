@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_TAG: v0.3.25.1
+  RELEASE_TAG: v0.3.25.10
 
 jobs:
   apk:

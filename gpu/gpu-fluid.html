@@ -217,7 +217,7 @@
 
   <div class="group">
     <label>关于</label>
-    <div class="about-meta">风洞实验室 v0.3.25.9  · GPU 版 · MIT 许可</div>
+    <div class="about-meta">风洞实验室 v0.3.25.10  · GPU 版 · MIT 许可</div>
     <div class="about-meta">作者：whalemiao</div>
     <a class="about-link" href="https://github.com/whalemiao/Wind-Tunnel-Laboratory" target="_blank" rel="noopener">
       <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -480,10 +480,19 @@
   // 不铺染料 → 不会出现"墙后面一直有烟"。
   const FS_SEED_DYE = HEAD + `
   uniform sampler2D uReach;
+  uniform int uSmokePat;    // 0=烟线（默认）1=整体条纹
+  uniform float uSmokeW;    // 烟线半宽（格）
   void main(){
     if (texture(uReach, vUv).r < 0.5) { fragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
-    float band = step(0.5, fract(vUv.y * 14.0));
-    fragColor = vec4(vec3(band), 1.0);
+    float v;
+    if (uSmokePat == 0) {
+      float d = abs(fract(vUv.y * 7.0 + 0.5) - 0.5) / 7.0;   // 到烟线的距离（vUv）
+      float hw = uSmokeW * texel.y;                          // 半宽（格 → vUv）
+      v = 1.0 - smoothstep(hw * 0.5, hw, d);
+    } else {
+      v = step(0.5, fract(vUv.y * 14.0));
+    }
+    fragColor = vec4(vec3(v), 1.0);
   }`;
 
   // 缩小拷贝：把速度场降到 160² 再读回（读 100KB 而不是 4MB，流线只需要大趋势）
@@ -496,11 +505,20 @@
   uniform sampler2D uDye;
   uniform float time;
   uniform float uWide;
+  uniform int uSmokePat;
+  uniform float uSmokeW;
   void main(){
     vec3 c = texture(uDye, vUv).xyz;
     if (vUv.x < 0.02) {
-      float band = step(0.5, fract(vUv.y * 14.0));
-      c = vec3(band);
+      float v;
+      if (uSmokePat == 0) {
+        float d = abs(fract(vUv.y * 7.0 + 0.5) - 0.5) / 7.0;
+        float hw = uSmokeW * texel.y;
+        v = 1.0 - smoothstep(hw * 0.5, hw, d);
+      } else {
+        v = step(0.5, fract(vUv.y * 14.0));
+      }
+      c = vec3(v);
     }
     // 诊断：?wide=1 时把左侧 20% 整片灌满，肉眼判断对流是否生效
     if (uWide > 0.5 && vUv.x < 0.2) c = vec3(1.0);
@@ -569,7 +587,9 @@
     if (smokeOn == 1) {
       float d = clamp(texture(uDye, fuv).x, 0.0, 1.0);
       vec3 smoke = uSmokeColor * (0.18 + 0.92 * d);
-      c = mix(c, smoke, clamp(d * 0.97 + 0.03, 0.0, 1.0) * 0.95);
+      // 烟线是亚格子尺度，数值扩散后峰值只有 0.1 左右；用 gamma 提亮，
+      // 让细烟线在低浓度下也看得见（不影响物理，只是显示曲线）。
+      c = mix(c, smoke, pow(clamp(d, 0.0, 1.0), 0.45) * 0.95);
     }
 
     fragColor = vec4(c * uBright, 1.0);
@@ -888,7 +908,11 @@
     if (!reachTex) return;
     computeReach();
     for (const t of dye) {
-      blit(t, P.seedDye, (u) => { bindTex(0, reachTex, u.uReach); });
+      blit(t, P.seedDye, (u) => {
+        bindTex(0, reachTex, u.uReach);
+        gl.uniform1i(u.uSmokePat, SMOKE_PAT);
+        gl.uniform1f(u.uSmokeW, SMOKE_W);
+      });
     }
     dA = dye[0]; dB = dye[1];
   }
@@ -1303,6 +1327,10 @@
   // 三层显示：和 CPU 版一样各自独立开关
   let FIELD_MODE = 0;          // 0 关 / 1 压强 / 2 速度 / 3 涡量
   let SMOKE_ON = 1;
+  // 烟雾形态：默认烟线（像真实风洞的烟耙）；?smokepat=bands 回到整体条纹
+  const SMOKE_PAT = QS.get('smokepat') === 'bands' ? 1 : 0;
+  // 烟线半宽（格）：默认 3.5 格 —— 太细会被数值扩散吃掉，看不清
+  const SMOKE_W = Math.max(1.0, Math.min(10, parseFloat(QS.get('smokew') || '3.5')));
   let PART_MODE = 'stream';    // none / stream / streak / random（默认流线，和 CPU 版一致）
   let BRIGHT = 0.7;
   let SMOKE_HUE = 190;
@@ -1451,6 +1479,8 @@
         bindTex(0, dA.tex, u.uDye);
         gl.uniform1f(u.time, time);
         gl.uniform1f(u.uWide, QS.get('wide') === '1' ? 1.0 : 0.0);
+        gl.uniform1i(u.uSmokePat, SMOKE_PAT);
+        gl.uniform1f(u.uSmokeW, SMOKE_W);
       });
       [dA, dB] = [dB, dA];
     }
