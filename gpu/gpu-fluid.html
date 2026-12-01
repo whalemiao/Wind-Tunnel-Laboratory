@@ -158,6 +158,8 @@
     <input type="range" id="visc" min="0" max="100" step="1" value="0">
     <label>涡量强度 <span class="val" id="vCurl">28</span></label>
     <input type="range" id="curl" min="0" max="60" step="1" value="28">
+    <label>烟线粗细 <span class="val" id="vSmokeW">3.5</span></label>
+    <input type="range" id="smokew" min="1" max="10" step="0.5" value="3.5">
     <label>烟迹长度 <span class="val" id="vLife">1.00</span></label>
     <input type="range" id="life" min="0.3" max="3" step="0.05" value="1">
     <label>压力迭代 <span class="val" id="vIters">24</span></label>
@@ -217,7 +219,7 @@
 
   <div class="group">
     <label>关于</label>
-    <div class="about-meta">风洞实验室 v0.3.25.10  · GPU 版 · MIT 许可</div>
+    <div class="about-meta">风洞实验室 v0.3.25.11  · GPU 版 · MIT 许可</div>
     <div class="about-meta">作者：whalemiao</div>
     <a class="about-link" href="https://github.com/whalemiao/Wind-Tunnel-Laboratory" target="_blank" rel="noopener">
       <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -1330,7 +1332,7 @@
   // 烟雾形态：默认烟线（像真实风洞的烟耙）；?smokepat=bands 回到整体条纹
   const SMOKE_PAT = QS.get('smokepat') === 'bands' ? 1 : 0;
   // 烟线半宽（格）：默认 3.5 格 —— 太细会被数值扩散吃掉，看不清
-  const SMOKE_W = Math.max(1.0, Math.min(10, parseFloat(QS.get('smokew') || '3.5')));
+  let SMOKE_W = Math.max(1.0, Math.min(10, parseFloat(QS.get('smokew') || '3.5')));
   let PART_MODE = 'stream';    // none / stream / streak / random（默认流线，和 CPU 版一致）
   let BRIGHT = 0.7;
   let SMOKE_HUE = 190;
@@ -2363,6 +2365,7 @@
   let mattingPan = { x: 0, y: 0 };
 
   function openManualMattingWindow() {
+    if (document.getElementById("mwRoot")) return;      // 页内层已打开
     if (mattingWin && !mattingWin.closed) {
       mattingWin.focus();
       return;
@@ -2400,15 +2403,32 @@
       mattingPan = { x: 0, y: 0 };
       const w = Math.min(900, Math.round(mattingImg.width * mattingScale) + 40);
       const h = Math.round((mattingImg.height / mattingImg.width) * w) + 120;
-      mattingWin = window.open("", "ManualMatting", "width=" + w + ",height=" + h + ",resizable=yes,scrollbars=no,status=no");
-      if (!mattingWin) {
-        hud.textContent = "请允许弹窗以使用手动抠图";
-        return;
+      // 优先开弹窗；APK 的 WebView 默认禁止 window.open（返回 null），
+      // 这时回退成「页内全屏层」——同一套 UI，只是宿主换成主文档。
+      try {
+        mattingWin = window.open("", "ManualMatting", "width=" + w + ",height=" + h + ",resizable=yes,scrollbars=no,status=no");
+      } catch (_) { mattingWin = null; }
+      const usePopup = !!mattingWin;
+      let mwRoot = null;
+      let mwDoc = document;
+      if (usePopup) {
+        mwDoc = mattingWin.document;
+        mwDoc.title = "手动抠图 - 原图=保留，红色=删除";
+        mwDoc.body.style.margin = "0";
+        mwDoc.body.style.background = "#1a1a2e";
+        mwDoc.body.style.fontFamily = "system-ui, sans-serif";
+        mwDoc.body.style.height = "100%";
+        mwDoc.body.style.display = "flex";
+        mwDoc.body.style.flexDirection = "column";
+        mwDoc.body.style.overflow = "hidden";
+      } else {
+        mwRoot = document.createElement("div");
+        mwRoot.id = "mwRoot";
+        mwRoot.style.cssText =
+          "position:fixed;inset:0;z-index:2000;background:#1a1a2e;" +
+          "display:flex;flex-direction:column;font-family:system-ui,sans-serif";
+        document.body.appendChild(mwRoot);
       }
-      mattingWin.document.title = "手动抠图 - 原图=保留，红色=删除";
-      mattingWin.document.body.style.margin = "0";
-      mattingWin.document.body.style.background = "#1a1a2e";
-      mattingWin.document.body.style.fontFamily = "system-ui, sans-serif";
       const brushVal = mattingBrushSize;
       var html = "";
       html += "<style>";
@@ -2429,8 +2449,6 @@
       html += "  .toolbar input[type=range] { accent-color: #2dd4bf; width: 120px; }";
       html += "  .toolbar .sep { width: 1px; background: #444; margin: 0 8px; height: 24px; }";
       html += "  .toolbar label { color: #a0a0c0; font-size: 12px; }";
-      html += "  html, body { height: 100%; }";
-      html += "  body { display: flex; flex-direction: column; overflow: hidden; }";
       html += "  .stage { position: relative; flex: 1 1 auto; overflow: hidden; background: #10101c; }";
       html += "  #mattingCanvas { position: absolute; left: 0; top: 0; cursor: crosshair; touch-action: none; }";
       html += "  .hint { padding: 8px 12px; color: #888; font-size: 12px; background: #161630; border-top: 1px solid #333; }";
@@ -2455,10 +2473,12 @@
       html += "<div class=\"hint\">";
       html += "  左键/拖动：绘制 · 滚轮：缩放 · 右键/空格+拖动：平移 · 按住 Shift 临时切换工具";
       html += "</div>";
-      mattingWin.document.body.innerHTML = html;
-      const winDoc = mattingWin.document;
-      mattingCanvas = winDoc.getElementById("mattingCanvas");
-      const stageEl = winDoc.getElementById("matStage");
+      const host = usePopup ? mwDoc.body : mwRoot;
+      host.innerHTML = html;
+      const winDoc = mwDoc;
+      const q = (id) => (usePopup ? winDoc.getElementById(id) : mwRoot.querySelector("#" + id));
+      mattingCanvas = q("mattingCanvas");
+      const stageEl = q("matStage");
       mattingCanvas.width = mattingImg.width;
       mattingCanvas.height = mattingImg.height;
       mattingCtx = mattingCanvas.getContext("2d", { willReadFrequently: true });
@@ -2484,7 +2504,7 @@
       layout();
       // 弹窗刚打开时布局还没稳定（clientWidth 可能是 0），稍后再对齐一次
       setTimeout(() => { baseScale = fitScaleNow(); layout(); }, 30);
-      winDoc.defaultView.addEventListener("resize", () => { baseScale = fitScaleNow(); layout(); });
+      window.addEventListener("resize", () => { baseScale = fitScaleNow(); layout(); });
       // 原图像素缓存：之后所有预览/应用都从它取色，绝不从画布回读，
       // 否则会把预览色（旧版是绿色蒙版）一起烘焙进结果。
       {
@@ -2553,42 +2573,42 @@
         }
       }
       applyMaskToCanvas();
-      winDoc.getElementById("toolBrush").onclick = () => {
+      q("toolBrush").onclick = () => {
         mattingTool = "brush";
-        winDoc.getElementById("toolBrush").classList.add("active");
-        winDoc.getElementById("toolEraser").classList.remove("active");
+        q("toolBrush").classList.add("active");
+        q("toolEraser").classList.remove("active");
       };
-      winDoc.getElementById("toolEraser").onclick = () => {
+      q("toolEraser").onclick = () => {
         mattingTool = "eraser";
-        winDoc.getElementById("toolEraser").classList.add("active");
-        winDoc.getElementById("toolBrush").classList.remove("active");
+        q("toolEraser").classList.add("active");
+        q("toolBrush").classList.remove("active");
       };
-      winDoc.getElementById("brushSize").oninput = (e) => {
+      q("brushSize").oninput = (e) => {
         mattingBrushSize = +e.target.value;
-        winDoc.getElementById("brushVal").textContent = mattingBrushSize;
+        q("brushVal").textContent = mattingBrushSize;
       };
-      winDoc.getElementById("btnUndo").onclick = () => {
+      q("btnUndo").onclick = () => {
         if (undoStack.length) {
           redoStack.push(new Uint8Array(mattingMask));
           mattingMask = undoStack.pop();
           applyMaskToCanvas();
         }
       };
-      winDoc.getElementById("btnRedo").onclick = () => {
+      q("btnRedo").onclick = () => {
         if (redoStack.length) {
           undoStack.push(new Uint8Array(mattingMask));
           mattingMask = redoStack.pop();
           applyMaskToCanvas();
         }
       };
-      winDoc.getElementById("btnInvert").onclick = () => {
+      q("btnInvert").onclick = () => {
         pushUndo();
         for (let i = 0; i < mattingMask.length; i++) {
           mattingMask[i] = mattingMask[i] === 255 ? 0 : 255;
         }
         applyMaskToCanvas();
       };
-      winDoc.getElementById("btnFill").onclick = () => {
+      q("btnFill").onclick = () => {
         pushUndo();
         const W = mattingImg.width, H = mattingImg.height;
         const srcData = mattingOrig.data;
@@ -2615,7 +2635,7 @@
         }
         applyMaskToCanvas();
       };
-      winDoc.getElementById("btnApply").onclick = () => {
+      q("btnApply").onclick = () => {
         const outCanvas = document.createElement("canvas");
         outCanvas.width = mattingImg.width;
         outCanvas.height = mattingImg.height;
@@ -2635,10 +2655,10 @@
         uploadMask();
         seedDye();
         hud.textContent = "手动抠图已应用";
-        mattingWin.close();
+        closeMatting();
       };
-      winDoc.getElementById("btnCancel").onclick = () => {
-        mattingWin.close();
+      q("btnCancel").onclick = () => {
+        closeMatting();
       };
       let isDrawing = false;
       let lastShift = false;
@@ -2707,15 +2727,21 @@
       mattingCanvas.addEventListener("pointerup", handlePointerUpPan);
       mattingCanvas.addEventListener("wheel", handleWheel, { passive: false });
       mattingCanvas.addEventListener("contextmenu", (e) => e.preventDefault());
-      winDoc.addEventListener("keydown", (e) => { if (e.code === "Space") mattingCanvas.style.cursor = "grab"; });
-      winDoc.addEventListener("keyup", (e) => { if (e.code === "Space") mattingCanvas.style.cursor = "crosshair"; });
-      mattingWin.onbeforeunload = () => {
+      (usePopup ? winDoc : document).addEventListener("keydown", (e) => { if (e.code === "Space") mattingCanvas.style.cursor = "grab"; });
+      (usePopup ? winDoc : document).addEventListener("keyup", (e) => { if (e.code === "Space") mattingCanvas.style.cursor = "crosshair"; });
+      function cleanupMatting() {
         mattingWin = null;
         mattingCanvas = null;
         mattingCtx = null;
         mattingImg = null;
         mattingMask = null;
-      };
+      }
+      function closeMatting() {
+        if (usePopup && mattingWin) { try { mattingWin.close(); } catch (_) {} }
+        else if (mwRoot && mwRoot.parentNode) mwRoot.parentNode.removeChild(mwRoot);
+        cleanupMatting();
+      }
+      if (usePopup) mattingWin.onbeforeunload = cleanupMatting;
     };
   }
 
@@ -2776,6 +2802,12 @@
     $('vVisc').textContent = k.toFixed(2);
   };
   // 烟迹长度：0.3..3 → 染料耗散 0.9975..0.99995
+  $('smokew').oninput = (e) => {
+    SMOKE_W = +e.target.value;
+    $('vSmokeW').textContent = SMOKE_W.toFixed(1);
+    seedDye();
+  };
+  $('smokew').value = SMOKE_W; $('vSmokeW').textContent = SMOKE_W.toFixed(1);
   $('life').oninput = (e) => {
     const k = +e.target.value;
     DYE_DISS = Math.min(0.99995, 0.9975 + 0.0012 * (k - 0.3));
