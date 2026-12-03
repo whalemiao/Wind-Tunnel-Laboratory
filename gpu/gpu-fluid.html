@@ -217,7 +217,7 @@
 
   <div class="group">
     <label>关于</label>
-    <div class="about-meta">风洞实验室 v0.3.25.19  · GPU 版 · MIT 许可</div>
+    <div class="about-meta">风洞实验室 v0.3.25.20  · GPU 版 · MIT 许可</div>
     <div class="about-meta">作者：whalemiao</div>
     <a class="about-link" href="https://github.com/whalemiao/Wind-Tunnel-Laboratory" target="_blank" rel="noopener">
       <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -526,7 +526,7 @@
   uniform float uWide;
   void main(){
     vec3 c = texture(uDye, vUv).xyz;
-    if (vUv.x < 0.02) {
+    if (vUv.x < 0.05) {
       // +0.5：让 y=0 / y=1 落在亮条中间。
       // 否则最外一圈是暗条，竖屏时屏幕最左边（对应字段 y=0）就空一条。
       float band = step(0.5, fract(vUv.y * 14.0 + 0.5));
@@ -805,7 +805,7 @@
     // 物体颜色贴图：按屏幕像素来（网格分辨率太低，放大就糊）。MK = 最多 4 倍超采样
     MK = Math.max(1, Math.min(4, Math.ceil(
       Math.max(cv.clientWidth || 1, cv.clientHeight || 1) / Math.max(S, SY))));
-    while (MK > 1 && (S * MK > 2048 || SY * MK > 2048)) MK--;
+    while (MK > 1 && (S * MK > 3072 || SY * MK > 3072)) MK--;
     maskColor = makeTarget(S * MK, SY * MK, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
     // 速度小图：流线积分只读它（160² = 100KB，比读 512² 的 4MB 便宜 40 倍）
     velSmall = makeTarget(VW, VW, gl.RG16F, gl.RG, gl.HALF_FLOAT);
@@ -963,9 +963,14 @@
   const SHAPE_NAMES = ['圆柱', '翼型', '水滴', '汽车', '岩石', '双柱'];
   let shapeIdx = 0;
   function makeShapeCanvas(name) {
+    // 按屏幕像素渲染（2~4 倍超采样）：原来画在 S×SY 上，
+    // 颜色贴图再放大 4 倍 → 内置形状糊成一片。
+    const K = Math.max(2, Math.min(4, Math.ceil(
+      Math.max(cv.clientWidth || S, cv.clientHeight || SY) / Math.max(S, SY))));
     const c = document.createElement('canvas');
-    c.width = S; c.height = SY;
+    c.width = S * K; c.height = SY * K;
     const g = c.getContext('2d');
+    g.scale(K, K);                       // 之后坐标仍按 S / SY 写
     g.fillStyle = '#e2e8f0';
     const cx = S * 0.5, cy = SY * 0.5, R = Math.min(S, SY) * 0.12;
     if (name === '汽车') {
